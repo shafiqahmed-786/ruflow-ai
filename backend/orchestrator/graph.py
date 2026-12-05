@@ -22,6 +22,7 @@ load time and re-used across requests.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import datetime
@@ -81,12 +82,21 @@ async def ingest_node(state: AgentState) -> AgentState:
     logger.info("[ingest] session=%s", state["session_id"])
     parser = ResumeParser()
     errors = list(state.get("errors", []))
+    loop = asyncio.get_running_loop()
 
     try:
         if state.get("raw_resume_pdf_bytes"):
-            parsed_resume = parser.parse_pdf(state["raw_resume_pdf_bytes"])
+            parsed_resume = await loop.run_in_executor(
+                None,
+                parser.parse_pdf,
+                state["raw_resume_pdf_bytes"],
+            )
         elif state.get("raw_resume_text"):
-            parsed_resume = parser.parse_text(state["raw_resume_text"])
+            parsed_resume = await loop.run_in_executor(
+                None,
+                parser.parse_text,
+                state["raw_resume_text"],
+            )
         else:
             parsed_resume = ParsedResume(raw_text="")
             errors.append("ingest: no resume input provided")
