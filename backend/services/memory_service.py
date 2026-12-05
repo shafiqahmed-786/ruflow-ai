@@ -180,6 +180,7 @@ class MongoMemoryClient:
         jd_role: Optional[str] = None,
         user_id: Optional[str] = None,
         limit: int = 10,
+        projection: Optional[Dict[str, int]] = None,
     ) -> List[PastApplication]:
         """
         Retrieve historical application records.
@@ -211,7 +212,7 @@ class MongoMemoryClient:
 
         try:
             cursor = (
-                self._applications.find(query, {"_id": 0})
+                self._applications.find(query, projection or {"_id": 0})
                 .sort("timestamp", DESCENDING)
                 .limit(limit)
             )
@@ -564,6 +565,7 @@ class MemoryService:
         jd_role: Optional[str] = None,
         user_id: Optional[str] = None,
         limit: int = 10,
+        projection: Optional[Dict[str, int]] = None,
     ) -> List[PastApplication]:
         """Delegate to MongoMemoryClient.retrieve_past_applications()."""
         return await self.mongo.retrieve_past_applications(
@@ -572,6 +574,7 @@ class MemoryService:
             jd_role=jd_role,
             user_id=user_id,
             limit=limit,
+            projection=projection,
         )
 
     async def find_similar_resumes(

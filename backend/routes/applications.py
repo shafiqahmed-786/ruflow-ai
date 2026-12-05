@@ -478,6 +478,15 @@ async def list_user_applications(
         records = await memory.retrieve_past_applications(
             user_id=user_id,
             limit=limit,
+            projection={
+                "_id": 0,
+                "session_id": 1,
+                "jd_role": 1,
+                "company": 1,
+                "final_scores": 1,
+                "iterations": 1,
+                "timestamp": 1,
+            },
         )
     except Exception as exc:
         logger.error("[GET /applications/user/%s] memory error: %s", user_id, exc)
