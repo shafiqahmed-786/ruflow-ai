@@ -42,8 +42,14 @@ if "chromadb" not in sys.modules:
     sys.modules["chromadb"] = chromadb
     sys.modules["chromadb.config"] = config
 
+if "rank_bm25" not in sys.modules:
+    rank_bm25 = types.ModuleType("rank_bm25")
+    rank_bm25.BM25Okapi = object
+    sys.modules["rank_bm25"] = rank_bm25
+
 from backend.services.memory_optimizer import MemoryOptimizer
 from backend.services.pattern_extractor import PatternExtractor
+from backend.services.vector_db_service import EmbeddingService
 
 
 async def _run_cache_expiry_checks() -> None:
@@ -111,3 +117,26 @@ def test_tone_and_structure_analysis_cache_reuses_results() -> None:
     second_structure = extractor.extract_structure_patterns(resume)
     assert first_structure == second_structure
     assert len(extractor._structure_cache) == 1
+
+
+def test_embedding_cache_reuses_exact_text() -> None:
+    async def run_check() -> None:
+        service = EmbeddingService()
+        encode_calls = 0
+
+        class FakeModel:
+            def encode(self, text, **kwargs):
+                nonlocal encode_calls
+                encode_calls += 1
+                return __import__("numpy").array([float(len(text)), 1.0])
+
+        service._model = FakeModel()
+
+        first = await service.embed("  repeated resume text  ")
+        second = await service.embed("repeated resume text")
+
+        assert first == second
+        assert encode_calls == 1
+        assert len(service._embedding_cache) == 1
+
+    asyncio.run(run_check())
