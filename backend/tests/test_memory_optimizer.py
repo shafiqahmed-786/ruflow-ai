@@ -2,7 +2,7 @@ import asyncio
 import os
 import sys
 import types
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("GEMINI_API_KEY", "test-key")
 
@@ -46,6 +46,22 @@ if "rank_bm25" not in sys.modules:
     rank_bm25 = types.ModuleType("rank_bm25")
     rank_bm25.BM25Okapi = object
     sys.modules["rank_bm25"] = rank_bm25
+
+if "google.generativeai" not in sys.modules:
+    google = types.ModuleType("google")
+    generativeai = types.ModuleType("google.generativeai")
+    google.generativeai = generativeai
+    sys.modules["google"] = google
+    sys.modules["google.generativeai"] = generativeai
+
+if "google.api_core.exceptions" not in sys.modules:
+    api_core = types.ModuleType("google.api_core")
+    api_exceptions = types.ModuleType("google.api_core.exceptions")
+    api_exceptions.GoogleAPICallError = type("GoogleAPICallError", (Exception,), {})
+    api_exceptions.RetryError = type("RetryError", (Exception,), {})
+    api_core.exceptions = api_exceptions
+    sys.modules["google.api_core"] = api_core
+    sys.modules["google.api_core.exceptions"] = api_exceptions
 
 from backend.services.memory_optimizer import MemoryOptimizer
 from backend.services.pattern_extractor import PatternExtractor
@@ -138,5 +154,42 @@ def test_embedding_cache_reuses_exact_text() -> None:
         assert first == second
         assert encode_calls == 1
         assert len(service._embedding_cache) == 1
+
+    asyncio.run(run_check())
+
+
+def test_retrieval_batches_expanded_query_embeddings() -> None:
+    from backend.agents.retrieval_agent import _vector_search_jds
+
+    async def run_check() -> None:
+        batch_calls = []
+
+        class FakeEmbeddingService:
+            async def embed_batch(self, texts):
+                batch_calls.append(texts)
+                return [[1.0, 0.0], [0.0, 1.0], [0.5, 0.5]]
+
+        class FakeMemory:
+            async def find_similar_jds(self, query_vector, top_k):
+                return [
+                    {
+                        "document": f"doc-{query_vector[0]}",
+                        "distance": 0.1,
+                        "metadata": {},
+                    }
+                ]
+
+        with patch(
+            "backend.agents.retrieval_agent.get_memory_service",
+            return_value=FakeMemory(),
+        ):
+            results = await _vector_search_jds(
+                FakeEmbeddingService(),
+                ["query one", "query two", "query three"],
+                top_k=5,
+            )
+
+        assert batch_calls == [["query one", "query two", "query three"]]
+        assert len(results) == 3
 
     asyncio.run(run_check())
