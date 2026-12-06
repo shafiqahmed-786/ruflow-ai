@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import hashlib
+from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -50,6 +52,9 @@ class EmbeddingService:
         self._batch_size: int = cfg.embedding.embedding_batch_size
         self._cache_dir: str = cfg.embedding.embedding_cache_dir
         self._model: Optional[SentenceTransformer] = None
+        self._embedding_cache: OrderedDict[str, List[float]] = OrderedDict()
+        self._embedding_cache_lock = asyncio.Lock()
+        self._embedding_cache_max_entries = 512
 
     # ------------------------------------------------------------------
     # Model lifecycle
@@ -91,19 +96,35 @@ class EmbeddingService:
         if not text or not text.strip():
             raise ValueError("Cannot embed empty text")
 
+        normalized = text.strip()
+        cache_key = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+        async with self._embedding_cache_lock:
+            cached = self._embedding_cache.get(cache_key)
+            if cached is not None:
+                self._embedding_cache.move_to_end(cache_key)
+                return list(cached)
+
         model = await self._ensure_model()
         loop = asyncio.get_running_loop()
 
         def _encode() -> np.ndarray:
             return model.encode(
-                text,
+                normalized,
                 convert_to_numpy=True,
                 show_progress_bar=False,
                 normalize_embeddings=True,
             )
 
         vector: np.ndarray = await loop.run_in_executor(None, _encode)
-        return vector.tolist()
+        result = vector.tolist()
+
+        async with self._embedding_cache_lock:
+            self._embedding_cache[cache_key] = result
+            self._embedding_cache.move_to_end(cache_key)
+            while len(self._embedding_cache) > self._embedding_cache_max_entries:
+                self._embedding_cache.popitem(last=False)
+
+        return result
 
     async def embed_batch(self, texts: List[str]) -> List[List[float]]:
         """

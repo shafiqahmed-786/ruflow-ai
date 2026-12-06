@@ -157,27 +157,54 @@ async def _vector_search_jds(
     deduplicating by text content.
     """
     memory = get_memory_service()
+    selected_queries = list(
+        dict.fromkeys(
+            query.strip()
+            for query in queries[:3]
+            if isinstance(query, str) and query.strip()
+        )
+    )
+    if not selected_queries:
+        return []
+
+    try:
+        query_vectors = await embed_svc.embed_batch(
+            [query[:512] for query in selected_queries]
+        )
+        search_results = await asyncio.gather(
+            *[
+                memory.find_similar_jds(query_vector, top_k=top_k)
+                for query_vector in query_vectors
+            ],
+            return_exceptions=True,
+        )
+    except Exception as exc:
+        logger.warning("[retrieval] JD query embedding failed: %s", exc)
+        return []
+
     seen_texts: set = set()
     merged: List[RetrievedChunk] = []
 
-    for query in queries[:3]:  # cap at 3 queries to limit API calls
-        try:
-            q_vec = await embed_svc.embed(query[:512])
-            results = await memory.find_similar_jds(q_vec, top_k=top_k)
-            for r in results:
-                text = r.get("document", "")
-                if text and text not in seen_texts:
-                    seen_texts.add(text)
-                    merged.append(
-                        RetrievedChunk(
-                            text=text,
-                            source="vector_db",
-                            score=1.0 - float(r.get("distance", 1.0)),
-                            metadata=r.get("metadata") or {},
-                        )
+    for query, results in zip(selected_queries, search_results):
+        if isinstance(results, BaseException):
+            logger.warning(
+                "[retrieval] JD vector search failed for query '%s': %s",
+                query[:60],
+                results,
+            )
+            continue
+        for r in results:
+            text = r.get("document", "")
+            if text and text not in seen_texts:
+                seen_texts.add(text)
+                merged.append(
+                    RetrievedChunk(
+                        text=text,
+                        source="vector_db",
+                        score=1.0 - float(r.get("distance", 1.0)),
+                        metadata=r.get("metadata") or {},
                     )
-        except Exception as exc:
-            logger.warning("[retrieval] JD vector search failed for query '%s': %s", query[:60], exc)
+                )
 
     # Sort by score descending
     merged.sort(key=lambda c: c["score"], reverse=True)
