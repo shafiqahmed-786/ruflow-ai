@@ -13,6 +13,7 @@ const GET_CACHE_TTL_MS = 5_000;
 const GET_CACHE_MAX_ENTRIES = 128;
 const GET_CACHE = new Map<string, { expiresAt: number; value: unknown }>();
 const IN_FLIGHT_GETS = new Map<string, Promise<unknown>>();
+let GET_CACHE_GENERATION = 0;
 
 function pruneExpiredGetCache() {
   const now = Date.now();
@@ -30,6 +31,12 @@ function pruneGetCache() {
     if (oldestKey === undefined) break;
     GET_CACHE.delete(oldestKey);
   }
+}
+
+function invalidateGetCache() {
+  GET_CACHE_GENERATION += 1;
+  GET_CACHE.clear();
+  IN_FLIGHT_GETS.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -54,6 +61,7 @@ async function apiFetch<T>(
   const url = `${BASE_URL}${path}`;
   const method = (options.method ?? "GET").toUpperCase();
   const shouldCacheGet = method === "GET" && options.cache !== "no-store";
+  const cacheGeneration = shouldCacheGet ? GET_CACHE_GENERATION : undefined;
 
   if (shouldCacheGet) {
     pruneExpiredGetCache();
@@ -95,12 +103,14 @@ async function apiFetch<T>(
 
     const payload = (await res.json()) as T;
 
-    if (shouldCacheGet) {
+    if (shouldCacheGet && cacheGeneration === GET_CACHE_GENERATION) {
       GET_CACHE.set(url, {
         expiresAt: Date.now() + GET_CACHE_TTL_MS,
         value: payload,
       });
       pruneGetCache();
+    } else if (method !== "GET") {
+      invalidateGetCache();
     }
 
     return payload;
@@ -114,7 +124,9 @@ async function apiFetch<T>(
     return await request;
   } finally {
     if (shouldCacheGet) {
-      IN_FLIGHT_GETS.delete(url);
+      if (IN_FLIGHT_GETS.get(url) === request) {
+        IN_FLIGHT_GETS.delete(url);
+      }
     }
   }
 }
@@ -161,7 +173,9 @@ export async function submitApplicationWithPdf(
     throw new ApiError(res.status, `PDF upload failed: ${res.statusText}`, detail);
   }
 
-  return res.json() as Promise<ApplicationResponse>;
+  const payload = await res.json() as ApplicationResponse;
+  invalidateGetCache();
+  return payload;
 }
 
 export async function getApplication(
