@@ -9,8 +9,10 @@ a BM25 sparse index.  Provides hybrid retrieval via Reciprocal Rank Fusion
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import math
+from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -50,6 +52,29 @@ class EmbeddingService:
         self._batch_size: int = cfg.embedding.embedding_batch_size
         self._cache_dir: str = cfg.embedding.embedding_cache_dir
         self._model: Optional[SentenceTransformer] = None
+        self._embedding_cache: OrderedDict[str, List[float]] = OrderedDict()
+        self._embedding_cache_lock = asyncio.Lock()
+        self._embedding_cache_max_entries = 256
+
+    def _embedding_cache_key(self, text: str) -> str:
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    async def _embedding_cache_get(self, text: str) -> Optional[List[float]]:
+        key = self._embedding_cache_key(text)
+        async with self._embedding_cache_lock:
+            vector = self._embedding_cache.get(key)
+            if vector is None:
+                return None
+            self._embedding_cache.move_to_end(key)
+            return list(vector)
+
+    async def _embedding_cache_set(self, text: str, vector: List[float]) -> None:
+        key = self._embedding_cache_key(text)
+        async with self._embedding_cache_lock:
+            self._embedding_cache[key] = list(vector)
+            self._embedding_cache.move_to_end(key)
+            while len(self._embedding_cache) > self._embedding_cache_max_entries:
+                self._embedding_cache.popitem(last=False)
 
     # ------------------------------------------------------------------
     # Model lifecycle
@@ -91,6 +116,10 @@ class EmbeddingService:
         if not text or not text.strip():
             raise ValueError("Cannot embed empty text")
 
+        cached = await self._embedding_cache_get(text)
+        if cached is not None:
+            return cached
+
         model = await self._ensure_model()
         loop = asyncio.get_running_loop()
 
@@ -103,7 +132,9 @@ class EmbeddingService:
             )
 
         vector: np.ndarray = await loop.run_in_executor(None, _encode)
-        return vector.tolist()
+        result = vector.tolist()
+        await self._embedding_cache_set(text, result)
+        return result
 
     async def embed_batch(self, texts: List[str]) -> List[List[float]]:
         """
@@ -120,12 +151,26 @@ class EmbeddingService:
             return []
 
         safe_texts = [t if t.strip() else " " for t in texts]
+        resolved: Dict[int, List[float]] = {}
+        uncached_indexes: Dict[str, List[int]] = {}
+
+        for index, text in enumerate(safe_texts):
+            cached = await self._embedding_cache_get(text)
+            if cached is not None:
+                resolved[index] = cached
+            else:
+                uncached_indexes.setdefault(text, []).append(index)
+
+        if not uncached_indexes:
+            return [resolved[index] for index in range(len(safe_texts))]
+
+        unique_texts = list(uncached_indexes.keys())
         model = await self._ensure_model()
         loop = asyncio.get_running_loop()
 
         def _encode_batch() -> np.ndarray:
             return model.encode(
-                safe_texts,
+                unique_texts,
                 batch_size=self._batch_size,
                 convert_to_numpy=True,
                 show_progress_bar=False,
@@ -133,7 +178,13 @@ class EmbeddingService:
             )
 
         vectors: np.ndarray = await loop.run_in_executor(None, _encode_batch)
-        return vectors.tolist()
+        for text, vector in zip(unique_texts, vectors.tolist()):
+            result = list(vector)
+            await self._embedding_cache_set(text, result)
+            for index in uncached_indexes[text]:
+                resolved[index] = list(result)
+
+        return [resolved[index] for index in range(len(safe_texts))]
 
     async def semantic_search(
         self,
