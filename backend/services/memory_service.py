@@ -499,6 +499,7 @@ class MemoryService:
             extra_meta=extra_meta,
         )
 
+        vectors_changed = False
         if resume_embedding:
             await self.chroma.store_resume_embedding(
                 session_id=session_id,
@@ -511,8 +512,23 @@ class MemoryService:
                     "overall_score": final_scores.get("overall", 0.0),
                 },
             )
+            vectors_changed = True
 
-        await self.chroma.persist()
+        if jd_embedding:
+            await self.chroma.store_jd_embedding(
+                jd_id=session_id,
+                jd_text=extra_meta.get("jd_text", "") if extra_meta else "",
+                embedding=jd_embedding,
+                metadata={
+                    "session_id": session_id,
+                    "jd_role": jd_role,
+                    "company": company,
+                },
+            )
+            vectors_changed = True
+
+        if vectors_changed:
+            await self.chroma.persist()
         return mongo_id
 
     async def retrieve_past_applications(
